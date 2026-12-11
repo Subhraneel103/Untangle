@@ -131,14 +131,109 @@ function proceedNext() {
           </div>
         </div>
 
-        <!-- Executive Overview -->
-        <div class="space-y-2">
-          <h3 class="text-xs font-mono font-bold uppercase tracking-wider text-[#8A877F] flex items-center gap-1.5">
-            <span class="material-symbols-outlined text-sm text-[#3D6B5A]">menu_book</span>
-            <span>Comprehensive Concept Synthesis</span>
-          </h3>
-          <p class="text-sm leading-relaxed text-[#5C5A54] bg-[#F7F6F3] p-4 rounded-xl border border-[#E4E3DF]">
-            {{ dossier.summary }}
+        <!-- 1. Detailed Explanation Box -->
+        <div class="rounded-2xl border border-[#C4D8CC] bg-[#F7FBF9] p-5 space-y-3 shadow-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-xs font-mono font-bold uppercase tracking-wider text-[#2C5043] flex items-center gap-1.5">
+              <span class="material-symbols-outlined text-sm text-[#3D6B5A]">menu_book</span>
+              <span>Detailed Explanation</span>
+            </h3>
+
+            <!-- Source Grounding Badge -->
+            <span
+              v-if="dossier.source_coverage === 'in_source'"
+              class="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10.5px] font-mono font-bold uppercase tracking-wider rounded-full bg-[#E8F0EC] text-[#2C5043] border border-[#B7D4C3]"
+            >
+              <span class="material-symbols-outlined text-xs">verified</span>
+              Found in Source Material
+            </span>
+            <span
+              v-else-if="dossier.source_coverage === 'partially_extrapolated'"
+              class="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10.5px] font-mono font-bold uppercase tracking-wider rounded-full bg-[#FEF3C7] text-[#92400E] border border-[#FCD34D]"
+            >
+              <span class="material-symbols-outlined text-xs">info</span>
+              Source + Outside Resources
+            </span>
+            <span
+              v-else
+              class="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10.5px] font-mono font-bold uppercase tracking-wider rounded-full bg-[#E0F2FE] text-[#075985] border border-[#BAE6FD]"
+            >
+              <span class="material-symbols-outlined text-xs">public</span>
+              Extrapolated from Outside Resources
+            </span>
+          </div>
+
+          <p
+            v-if="dossier.source_coverage_note"
+            class="text-[11.5px] font-medium px-3 py-2 rounded-lg border"
+            :class="[
+              dossier.source_coverage === 'in_source'
+                ? 'bg-[#E8F0EC]/70 text-[#2C5043] border-[#C4D8CC]'
+                : dossier.source_coverage === 'partially_extrapolated'
+                ? 'bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]'
+                : 'bg-[#F0F9FF] text-[#075985] border-[#BAE6FD]',
+            ]"
+          >
+            {{ dossier.source_coverage_note }}
+          </p>
+
+          <p class="text-sm leading-relaxed text-[#2C302E] whitespace-pre-line">
+            {{ dossier.detailed_explanation || dossier.summary }}
+          </p>
+        </div>
+
+        <!-- 2. Source Document Box (Only Topic-Specific Extracts) -->
+        <div class="rounded-2xl border border-[#E4E3DF] bg-[#F7F6F3] p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-mono font-bold uppercase tracking-wider text-[#5C5A54] flex items-center gap-1.5">
+              <span class="material-symbols-outlined text-sm text-[#3D6B5A]">article</span>
+              <span>Source Document ({{ dossier.raw_chunks.length }})</span>
+            </h3>
+            <span class="text-[11px] font-mono text-[#8A877F]">Topic-Specific Extracts</span>
+          </div>
+
+          <div v-if="dossier.raw_chunks.length > 0" class="space-y-3">
+            <div
+              v-for="chunk in dossier.raw_chunks"
+              :key="chunk.chunk_id"
+              class="p-4 bg-white rounded-xl border border-[#E4E3DF] space-y-2 shadow-2xs"
+            >
+              <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
+                <span class="font-bold text-[#3D6B5A]">{{ chunk.section_ref }}</span>
+                <span
+                  v-if="chunk.topic_role"
+                  class="px-2 py-0.5 rounded-full bg-[#E8F0EC] text-[#2C5043] border border-[#C4D8CC] text-[10px] font-bold uppercase tracking-wider"
+                >
+                  {{ chunk.topic_role }}
+                </span>
+                <span v-else class="text-[#8A877F] font-normal">Excerpt</span>
+              </div>
+              <p class="text-[13px] text-[#2C302E] leading-relaxed border-l-3 border-[#3D6B5A]/50 pl-3.5">
+                {{ chunk.text }}
+              </p>
+            </div>
+          </div>
+          <p v-else class="text-xs text-[#8A877F] italic bg-white p-3.5 rounded-xl border border-[#E4E3DF]">
+            No direct passages specifically mentioning this topic were found in the uploaded source document.
+          </p>
+        </div>
+
+        <!-- 3. Explain Like I'm 10 Box -->
+        <div
+          v-if="dossier.eli10_explanation"
+          class="rounded-2xl border border-[#BAE6FD] bg-[#F0F9FF] p-5 space-y-2.5 shadow-xs"
+        >
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-mono font-bold uppercase tracking-wider text-[#0369A1] flex items-center gap-1.5">
+              <span class="material-symbols-outlined text-sm text-[#0284C7]">lightbulb</span>
+              <span>Explain Like I Am 10</span>
+            </h3>
+            <span class="px-2 py-0.5 text-[10px] font-mono font-bold uppercase rounded-full bg-[#E0F2FE] text-[#0369A1] border border-[#BAE6FD]">
+              Simple Intuition
+            </span>
+          </div>
+          <p class="text-sm leading-relaxed text-[#0C4A6E] whitespace-pre-line">
+            {{ dossier.eli10_explanation }}
           </p>
         </div>
 
@@ -155,33 +250,6 @@ function proceedNext() {
               class="p-3.5 bg-[#1C1B18] text-[#E5F3EE] font-mono text-xs rounded-xl shadow-inner overflow-x-auto whitespace-pre leading-relaxed"
             >
               {{ formula }}
-            </div>
-          </div>
-        </div>
-
-        <!-- All Extracted Verbatim Chunks from Source Material -->
-        <div class="space-y-3">
-          <div class="flex items-center justify-between">
-            <h3 class="text-xs font-mono font-bold uppercase tracking-wider text-[#8A877F] flex items-center gap-1.5">
-              <span class="material-symbols-outlined text-sm text-[#3D6B5A]">article</span>
-              <span>All Source Passages & Chunks ({{ dossier.raw_chunks.length }})</span>
-            </h3>
-            <span class="text-[11px] font-mono text-[#8A877F]">Direct Grounded Quotes</span>
-          </div>
-
-          <div class="space-y-3">
-            <div
-              v-for="chunk in dossier.raw_chunks"
-              :key="chunk.chunk_id"
-              class="p-4 bg-[#F7F6F3]/70 rounded-xl border border-[#E4E3DF] space-y-1.5"
-            >
-              <div class="flex items-center justify-between text-[11px] font-mono text-[#3D6B5A] font-bold">
-                <span>{{ chunk.section_ref }}</span>
-                <span class="text-[#8A877F] font-normal">ID: {{ chunk.chunk_id }}</span>
-              </div>
-              <p class="text-xs text-[#2C302E] leading-relaxed italic bg-white p-3 rounded-lg border border-[#E4E3DF]">
-                "{{ chunk.text }}"
-              </p>
             </div>
           </div>
         </div>

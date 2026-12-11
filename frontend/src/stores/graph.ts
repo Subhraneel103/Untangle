@@ -43,6 +43,7 @@ export interface CommunityGroup {
 export interface ChunkExcerpt {
   chunk_id: string
   section_ref: string
+  topic_role?: string
   text: string
 }
 
@@ -59,6 +60,10 @@ export interface TopicDossier {
   type: string
   path_step?: number
   summary: string
+  detailed_explanation?: string
+  source_coverage?: 'in_source' | 'partially_extrapolated' | 'outside_source' | string
+  source_coverage_note?: string
+  eli10_explanation?: string
   key_formulas_or_code: string[]
   raw_chunks: ChunkExcerpt[]
   prerequisites: string[]
@@ -257,17 +262,23 @@ export const useGraphStore = defineStore('graph', {
                 }
               })
             } else if (pathData?.steps && Array.isArray(pathData.steps)) {
-              // Backend returns { document_id, steps: [{step_index, id, name, ...}] }
-              this.learningPath = pathData.steps.map((s: any) => s.id)
-              this.learningPathSteps = pathData.steps.map((s: any) => ({
-                id: s.id,
-                name: s.name || s.id,
-                type: s.type || 'TOPIC',
-                step_index: s.step_index,
-                summary: s.summary,
-                prerequisites: s.prerequisites || [],
-                is_interchangeable: Boolean(s.is_interchangeable),
-              }))
+              // Keep only steps whose node IDs exist on the current map
+              const validNodeIds = new Set(this.nodes.map((n) => n.id))
+              const matchingSteps = pathData.steps.filter((s: any) => validNodeIds.has(s.id))
+              if (matchingSteps.length > 0) {
+                this.learningPath = matchingSteps.map((s: any) => s.id)
+                this.learningPathSteps = matchingSteps.map((s: any, idx: number) => ({
+                  id: s.id,
+                  name: s.name || s.id,
+                  type: s.type || 'TOPIC',
+                  step_index: s.step_index ?? idx + 1,
+                  summary: s.summary,
+                  prerequisites: s.prerequisites || [],
+                  is_interchangeable: Boolean(s.is_interchangeable),
+                }))
+              } else {
+                this.computeDefaultLearningPath()
+              }
             } else {
               this.computeDefaultLearningPath()
             }
@@ -443,10 +454,15 @@ export const useGraphStore = defineStore('graph', {
             type: data.type || 'CONCEPT',
             path_step: data.path_step,
             summary: data.summary || data.description || '',
+            detailed_explanation: data.detailed_explanation || data.summary || data.description || '',
+            source_coverage: data.source_coverage || (data.text_chunks?.length ? 'in_source' : 'outside_source'),
+            source_coverage_note: data.source_coverage_note || '',
+            eli10_explanation: data.eli10_explanation || '',
             key_formulas_or_code: data.key_formulas_or_code || [],
             raw_chunks: (data.raw_chunks || data.text_chunks || []).map((c: any) => ({
               chunk_id: c.chunk_id || c.id || `chunk-${Math.random().toString(36).slice(2, 8)}`,
               section_ref: c.section_ref || c.metadata?.section || 'Source Document',
+              topic_role: c.topic_role || '',
               text: c.text || c.content || c.payload?.text || '',
             })),
             prerequisites: data.prerequisites ||
@@ -672,6 +688,12 @@ export const useGraphStore = defineStore('graph', {
           path_step: node.path_order ?? 2,
           summary:
             'Multi-Head Attention extends standard self-attention by linearly projecting Queries, Keys, and Values h times with distinct learned parameter matrices. Each projection is then processed in parallel by Scaled Dot-Product attention, concatenated, and projected once more into the output dimension.',
+          detailed_explanation:
+            'Multi-Head Attention extends standard self-attention by linearly projecting Queries, Keys, and Values h times with distinct learned parameter matrices. Each projection is processed in parallel by Scaled Dot-Product Attention, concatenated, and projected once more into the output dimension so the model can jointly attend to different representation subspaces.',
+          source_coverage: 'in_source',
+          source_coverage_note: 'Directly grounded in your source document (Vaswani et al. §3.2.2 & §5.3).',
+          eli10_explanation:
+            'Imagine reading a mystery story with 8 friends at the same time: one friend watches who is talking, another watches where they are, and another watches clues about time. Then you all share notes! Multi-Head Attention lets the AI look at a sentence from several different angles at once instead of just one.',
           key_formulas_or_code: [
             'MultiHead(Q, K, V) = Concat(head_1, ..., head_h) W^O',
             'where head_i = Attention(Q W_i^Q, K W_i^K, V W_i^V)',
@@ -754,6 +776,14 @@ export const useGraphStore = defineStore('graph', {
         type: node.type,
         path_step: node.path_order,
         summary: node.description ?? 'A key concept extracted during knowledge graph analysis.',
+        detailed_explanation:
+          node.description ||
+          `${node.name} is a core ${node.type.toLowerCase()} in this document. Because full source details were not available locally, this overview summarizes its role in the knowledge graph.`,
+        source_coverage: node.description ? 'partially_extrapolated' : 'outside_source',
+        source_coverage_note: node.description
+          ? 'Based on the concept extracted from your source material, supplemented with general domain framing.'
+          : 'Not directly detailed in local source passages; extrapolated from general domain knowledge.',
+        eli10_explanation: `Think of ${node.name} like an important piece in a puzzle: ${node.description || 'it connects ideas together so the whole topic makes sense.'}`,
         key_formulas_or_code: [],
         raw_chunks: [
           {

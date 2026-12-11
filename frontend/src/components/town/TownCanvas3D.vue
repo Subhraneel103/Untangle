@@ -4,6 +4,7 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { useGraphStore } from '@/stores/graph'
 import { useThemeStore } from '@/stores/theme'
+import { useTownLayout } from '@/composables/useTownLayout'
 
 const props = withDefaults(
   defineProps<{
@@ -26,6 +27,7 @@ const emit = defineEmits<{
 
 const graphStore = useGraphStore()
 const themeStore = useThemeStore()
+const { layoutBuildings } = useTownLayout()
 const containerRef = ref<HTMLDivElement | null>(null)
 
 // Solid Color Mapping (Strictly NO Gradients)
@@ -77,9 +79,11 @@ interface ProjectedLabel {
 }
 const projectedLabels = ref<ProjectedLabel[]>([])
 
-// Filtered Buildings
+// Positioned & Filtered Buildings (applies layout + collision repulsion when backend nodes lack x/y)
+const laidOutBuildings = computed(() => layoutBuildings(graphStore.townBuildings))
+
 const buildings = computed(() => {
-  const nodes = graphStore.townBuildings
+  const nodes = laidOutBuildings.value
   if (!props.activeTypeFilter || props.activeTypeFilter === 'ALL') {
     return nodes
   }
@@ -236,7 +240,7 @@ function buildDistricts() {
   const colorPalette = [0x06B6D4, 0x8B5CF6, 0x10B981, 0xF59E0B, 0x2563EB]
 
   communities.forEach((comm, idx) => {
-    const memberNodes = graphStore.townBuildings.filter((b) => comm.entity_ids?.includes(b.id))
+    const memberNodes = laidOutBuildings.value.filter((b) => comm.entity_ids?.includes(b.id))
     if (memberNodes.length === 0) return
 
     let avgX = 0
@@ -506,8 +510,8 @@ function buildRoadsAndPaths() {
 
   // 1. Regular Cross-Entity Roads with Directed Arrows
   graphStore.edges.forEach((edge) => {
-    const srcNode = graphStore.townBuildings.find((n) => n.id === edge.source_id)
-    const tgtNode = graphStore.townBuildings.find((n) => n.id === edge.target_id)
+    const srcNode = laidOutBuildings.value.find((n) => n.id === edge.source_id)
+    const tgtNode = laidOutBuildings.value.find((n) => n.id === edge.target_id)
     if (!srcNode || !tgtNode) return
 
     const p1 = to3DCoords(srcNode.x ?? 980, srcNode.y ?? 560)
@@ -539,8 +543,8 @@ function buildRoadsAndPaths() {
     for (let i = 0; i < graphStore.learningPath.length - 1; i++) {
       const srcId = graphStore.learningPath[i]
       const tgtId = graphStore.learningPath[i + 1]
-      const srcNode = graphStore.townBuildings.find((n) => n.id === srcId)
-      const tgtNode = graphStore.townBuildings.find((n) => n.id === tgtId)
+      const srcNode = laidOutBuildings.value.find((n) => n.id === srcId)
+      const tgtNode = laidOutBuildings.value.find((n) => n.id === tgtId)
       // DO NOT RETURN from the loop if a node is missing! Use CONTINUE!
       if (!srcNode || !tgtNode) continue
 
