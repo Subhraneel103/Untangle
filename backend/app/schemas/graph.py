@@ -105,6 +105,10 @@ class NodeDossierResponse(BaseModel):
     name: str
     type: str = "CONCEPT"
     description: str = ""
+    detailed_explanation: str = ""
+    source_coverage: str = "in_source"  # "in_source" | "partially_extrapolated" | "outside_source"
+    source_coverage_note: str = ""
+    eli10_explanation: str = ""
     incoming_relations: list[GraphEdge] = Field(default_factory=list)
     outgoing_relations: list[GraphEdge] = Field(default_factory=list)
     text_chunks: list[dict[str, Any]] = Field(default_factory=list)

@@ -275,7 +275,7 @@ def get_learning_path_endpoint(
     """
     _verify_document_access(db, document_id, current_user.id if current_user else None)
     steps = get_learning_path(document_id)
-    if not steps:
+    if not steps and document_id in ("doc-attention-1706", "doc-1", "default-doc"):
         steps = [
             LearningPathStep(step_index=1, id="vaswani-attention", name="Attention Is All You Need", type="PAPER", summary="Foundational introduction to Attention mechanisms", is_interchangeable=False),
             LearningPathStep(step_index=2, id="self-attention", name="Self-Attention Mechanism", type="CONCEPT", summary="Core matrix multiplication over query, key, value projections", is_interchangeable=False),

@@ -67,3 +67,9 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+# ==========================================
+# Private Docs & Design Notes
+# ==========================================
+ARCHITECTURE.md
+essentials/

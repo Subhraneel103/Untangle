@@ -5,9 +5,12 @@ Study features retrieval service — Study Map, Learning Path, Node Dossier, Com
 from __future__ import annotations
 
 import logging
-from typing import Any
+import re
+from typing import Any, Literal
 
+from langchain_core.prompts import ChatPromptTemplate
 from neo4j.exceptions import Neo4jError, ServiceUnavailable
+from pydantic import BaseModel, Field
 from qdrant_client.http.exceptions import ApiException
 from qdrant_client.http.models import FieldCondition, Filter, MatchValue
 
@@ -248,10 +251,250 @@ def get_learning_path(document_id: str) -> list[dict[str, Any]]:
                     )
                     step_idx += 1
 
+            # Fallback for Research Mode documents (:Entity nodes instead of :Chapter/:Topic)
+            if not steps:
+                ent_cypher = """
+                MATCH (e:Entity {document_id: $doc_id})
+                OPTIONAL MATCH (pre:Entity {document_id: $doc_id})-[:CONNECTED_TO {document_id: $doc_id}]->(e)
+                OPTIONAL MATCH (e)-[:CONNECTED_TO {document_id: $doc_id}]->(nxt:Entity {document_id: $doc_id})
+                RETURN e,
+                       collect(DISTINCT pre.name) AS prereq_names,
+                       count(DISTINCT nxt) AS out_degree
+                ORDER BY count(DISTINCT pre) ASC, out_degree DESC, e.name ASC
+                """
+                ent_res = session.run(ent_cypher, doc_id=document_id)
+                for record in ent_res:
+                    e = record["e"]
+                    if not e:
+                        continue
+                    prereqs = [p for p in (record["prereq_names"] or []) if p]
+                    steps.append(
+                        {
+                            "step_index": step_idx,
+                            "id": e["id"],
+                            "name": e.get("name", e["id"]),
+                            "type": e.get("type", "CONCEPT"),
+                            "summary": e.get("description", ""),
+                            "needs_context": False,
+                            "prerequisites": prereqs[:3],
+                            "is_interchangeable": len(prereqs) == 0 and step_idx > 1,
+                        }
+                    )
+                    step_idx += 1
+
     except (Neo4jError, ServiceUnavailable, OSError) as exc:
         logger.warning("Neo4j learning path fetch error: %s", exc)
 
     return steps
+
+
+class CuratedSourcePassage(BaseModel):
+    """A coherent, topic-focused passage extracted verbatim from the source document."""
+
+    section_ref: str = Field(description="Source location label from the candidate passage, e.g. 'Page 3' or 'Passage #2'.")
+    topic_role: str = Field(
+        description="Short 2-4 word label describing how this passage relates to the topic, e.g. 'Core Definition', 'How It Works', 'Key Result'."
+    )
+    excerpt: str = Field(
+        description=(
+            "1 to 4 complete, coherent sentences copied cleanly from the provided source text "
+            "that directly explain or discuss this topic. Never cut off mid-sentence and omit unrelated noise."
+        )
+    )
+
+
+class TopicDossierSynthesis(BaseModel):
+    """Structured pedagogical synthesis for the Topic Reader pane."""
+
+    detailed_explanation: str = Field(
+        description="A clear, thorough technical explanation of the topic."
+    )
+    source_coverage: Literal["in_source", "partially_extrapolated", "outside_source"] = Field(
+        description=(
+            "'in_source' if fully answered by the source excerpts; "
+            "'partially_extrapolated' if partially in source and supplemented with outside knowledge; "
+            "'outside_source' if not covered in the source excerpts and extrapolated from outside resources."
+        )
+    )
+    source_coverage_note: str = Field(
+        description=(
+            "One clear sentence stating whether this explanation comes directly from the source "
+            "material or was extrapolated using outside resources."
+        )
+    )
+    eli10_explanation: str = Field(
+        description=(
+            "A complete, thorough, yet super simple explanation written as if explaining to a curious 10-year-old. "
+            "Do NOT skip details: cover EVERY key idea, step, component, and connection from the topic and source "
+            "passages, translating every technical term into plain everyday words and relatable analogies across "
+            "clear short paragraphs."
+        )
+    )
+    curated_passages: list[CuratedSourcePassage] = Field(
+        default_factory=list,
+        description=(
+            "Up to 3 coherent, complete-sentence passages from the provided source document candidates "
+            "that specifically explain or ground this topic. Return [] if none of the candidates are relevant."
+        ),
+    )
+
+
+_TOPIC_DOSSIER_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "You are an expert academic tutor creating a focused, coherent topic reader.\n"
+            "Given a topic, its graph relationships, and candidate passages from the source document:\n"
+            "1. Write a thorough, well-structured `detailed_explanation`.\n"
+            "2. Honestly assess `source_coverage`:\n"
+            "   - Use 'in_source' ONLY if the provided source candidates actually explain this topic.\n"
+            "   - Use 'partially_extrapolated' if the source mentions it briefly and you added outside knowledge.\n"
+            "   - Use 'outside_source' if the source candidates do NOT cover it and you had to extrapolate from outside resources.\n"
+            "3. State this clearly in `source_coverage_note`.\n"
+            "4. Write `eli10_explanation` as if explaining to a curious 10-year-old, WITHOUT leaving anything out: "
+            "cover EVERY detail, step, component, and relationship from the topic and source passages, translating "
+            "all technical jargon into simple everyday words, relatable analogies, and clear short paragraphs so "
+            "they understand the entire picture completely and easily.\n"
+            "5. Populate `curated_passages` with up to 3 coherent, complete-sentence excerpts copied from the "
+            "candidate passages that specifically discuss this topic (cleaning only broken PDF line wraps). "
+            "Do NOT include unrelated sentences, reference lists, or mid-sentence fragments.",
+        ),
+        (
+            "human",
+            "Topic: {topic_name} ({topic_type})\n"
+            "Stored Summary: {description}\n"
+            "Connected Concepts: {relations_summary}\n\n"
+            "Candidate Source Document Passages:\n{source_excerpts}",
+        ),
+    ]
+)
+
+
+def _clean_source_text(text: str) -> str:
+    """Fix common PDF extraction artifacts (hyphenated line wraps, stray newlines)."""
+    cleaned = re.sub(r"-\s*\n\s*", "", text)
+    cleaned = re.sub(r"\n{2,}", "\n\n", cleaned)
+    cleaned = re.sub(r"(?<!\n)\n(?!\n)", " ", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return cleaned.strip()
+
+
+def _extract_relevant_excerpt(text: str, keywords: list[str], max_chars: int = 600) -> str:
+    """Fallback sentence-aware extractor that avoids breaking on common abbreviations."""
+    cleaned = _clean_source_text(text)
+    if len(cleaned) <= max_chars or not keywords:
+        return cleaned
+    # Avoid splitting on common abbreviations like Fig., Eq., et al., e.g., i.e.
+    sentences = re.split(
+        r"(?<!\bFig)(?<!\bEq)(?<!\bal)(?<!\be\.g)(?<!\bi\.e)(?<=[.!?])\s+(?=[A-Z0-9])",
+        cleaned,
+    )
+    matched_indices = [
+        i
+        for i, sent in enumerate(sentences)
+        if any(kw in sent.lower() for kw in keywords)
+    ]
+    if not matched_indices:
+        return " ".join(sentences[:3]).strip()
+    keep: set[int] = set()
+    for idx in matched_indices[:2]:
+        for offset in (-1, 0, 1):
+            if 0 <= idx + offset < len(sentences):
+                keep.add(idx + offset)
+    return " ".join(sentences[i] for i in sorted(keep)).strip()
+
+
+def _synthesize_topic_dossier(
+    topic_name: str,
+    topic_type: str,
+    description: str,
+    incoming_relations: list[dict[str, Any]],
+    outgoing_relations: list[dict[str, Any]],
+    candidate_chunks: list[dict[str, Any]],
+    keywords: list[str],
+) -> dict[str, Any]:
+    """Generate detailed explanation, source coverage, ELI10, and coherent curated passages."""
+    rel_parts = [
+        f"{r.get('source', '')} -[{r.get('relation', '')}]-> {topic_name}"
+        for r in incoming_relations[:5]
+    ] + [
+        f"{topic_name} -[{r.get('relation', '')}]-> {r.get('target', '')}"
+        for r in outgoing_relations[:5]
+    ]
+    relations_summary = "; ".join(rel_parts) or "None recorded"
+    source_excerpts = (
+        "\n\n".join(
+            f"[{c.get('section_ref', 'Source Document')}]: {_clean_source_text(c.get('text', ''))}"
+            for c in candidate_chunks
+        )
+        or "No matching passages found in the source document."
+    )
+
+    try:
+        model = get_synthesis_model().with_structured_output(TopicDossierSynthesis)
+        prompt = _TOPIC_DOSSIER_PROMPT.invoke(
+            {
+                "topic_name": topic_name,
+                "topic_type": topic_type,
+                "description": description or "No summary stored.",
+                "relations_summary": relations_summary,
+                "source_excerpts": source_excerpts,
+            }
+        )
+        res: TopicDossierSynthesis = model.invoke(prompt)
+        result = res.model_dump()
+        curated = [
+            {
+                "chunk_index": idx,
+                "section_ref": p.section_ref,
+                "topic_role": p.topic_role,
+                "text": p.excerpt.strip(),
+            }
+            for idx, p in enumerate(res.curated_passages[:3])
+            if p.excerpt.strip()
+        ]
+        result["curated_passages"] = curated
+        return result
+    except Exception as exc:  # noqa: BLE001 — fallback cleanly on any LLM/network/provider error
+        logger.warning("Topic dossier LLM synthesis fallback for %s: %s", topic_name, exc)
+        fallback_chunks = [
+            {
+                "chunk_index": c.get("chunk_index"),
+                "page_number": c.get("page_number"),
+                "section_ref": c.get("section_ref", "Source Document"),
+                "topic_role": "Relevant Passage",
+                "text": _extract_relevant_excerpt(c.get("text", ""), keywords),
+                "score": c.get("score"),
+            }
+            for c in candidate_chunks[:3]
+        ]
+        has_chunks = len(fallback_chunks) > 0
+        coverage = "in_source" if has_chunks else "outside_source"
+        coverage_note = (
+            f"Extracted directly from {len(fallback_chunks)} relevant passage(s) in your source document."
+            if has_chunks
+            else "No direct passages were found in the source document; showing stored concept summary."
+        )
+        detailed = description or (
+            fallback_chunks[0]["text"] if has_chunks else f"{topic_name} is a {topic_type.lower()} in this knowledge map."
+        )
+        eli10 = (
+            f"Think of {topic_name} like an important part of a big LEGO machine:\n\n"
+            f"What it does: {description or 'It helps connect different ideas together so the whole system works smoothly.'}\n\n"
+            + (
+                f"What the paper says about it: {fallback_chunks[0]['text']}\n\n"
+                if has_chunks
+                else ""
+            )
+            + f"How it connects to other pieces: {relations_summary}."
+        )
+        return {
+            "detailed_explanation": detailed,
+            "source_coverage": coverage,
+            "source_coverage_note": coverage_note,
+            "eli10_explanation": eli10,
+            "curated_passages": fallback_chunks,
+        }
 
 
 def get_node_dossier(document_id: str, node_id: str) -> dict[str, Any]:
@@ -340,10 +583,17 @@ def get_node_dossier(document_id: str, node_id: str) -> dict[str, Any]:
     except (Neo4jError, ServiceUnavailable, OSError) as exc:
         logger.warning("Neo4j dossier fetch error for node %s: %s", node_id, exc)
 
-    # 4. Search verbatim chunks mentioning or semantically close to node
+    # 4. Search verbatim chunks specifically related to this topic (never dump the whole paper)
+    keywords = [
+        w.lower()
+        for w in re.split(r"[\s\-_/]+", node_info["name"])
+        if len(w) >= 4
+    ]
+    candidate_chunks: list[dict[str, Any]] = []
     try:
         embedding_service = get_embedding_service()
-        query_vector = embedding_service.embed_query(node_id)
+        search_query = f"{node_info['name']}: {node_info['description']}".strip(": ")
+        query_vector = embedding_service.embed_query(search_query or node_id)
         qdrant = get_qdrant_client()
         doc_filter = Filter(
             must=[FieldCondition(key="document_id", match=MatchValue(value=document_id))]
@@ -352,27 +602,68 @@ def get_node_dossier(document_id: str, node_id: str) -> dict[str, Any]:
             collection_name=CHUNKS_COLLECTION,
             query=query_vector,
             query_filter=doc_filter,
-            limit=4,
+            limit=10,
         ).points
 
+        scored_chunks: list[tuple[bool, float, dict[str, Any]]] = []
         for h in hits:
-            if h.payload:
-                text_chunks.append(
-                    {
-                        "chunk_index": h.payload.get("chunk_index"),
-                        "page_number": h.payload.get("page_number"),
-                        "text": h.payload.get("text", ""),
-                        "score": h.score,
-                    }
+            if not h.payload:
+                continue
+            raw_text = h.payload.get("text", "")
+            if not raw_text:
+                continue
+            text_lower = raw_text.lower()
+            has_keyword = node_info["name"].lower() in text_lower or any(
+                kw in text_lower for kw in keywords
+            )
+            score = float(h.score or 0.0)
+            if has_keyword or score >= 0.40:
+                page = h.payload.get("page_number")
+                c_idx = h.payload.get("chunk_index")
+                scored_chunks.append(
+                    (
+                        has_keyword,
+                        score,
+                        {
+                            "chunk_index": c_idx,
+                            "page_number": page,
+                            "section_ref": (
+                                f"Page {page}" if page else f"Passage #{(c_idx or 0) + 1}"
+                            ),
+                            "text": _clean_source_text(raw_text),
+                            "score": score,
+                        },
+                    )
                 )
+
+        # Pick top 5 by relevance, then sort in document reading order for coherent synthesis
+        scored_chunks.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        top_candidates = [item[2] for item in scored_chunks[:5]]
+        top_candidates.sort(key=lambda c: (c.get("chunk_index") is None, c.get("chunk_index") or 0))
+        candidate_chunks = top_candidates
     except (ApiException, OSError, RuntimeError, ValueError) as exc:
         logger.warning("Qdrant dossier chunk fetch error: %s", exc)
+
+    synthesis = _synthesize_topic_dossier(
+        topic_name=node_info["name"],
+        topic_type=node_info["type"],
+        description=node_info["description"],
+        incoming_relations=incoming_relations,
+        outgoing_relations=outgoing_relations,
+        candidate_chunks=candidate_chunks,
+        keywords=keywords,
+    )
+    text_chunks = synthesis.get("curated_passages", [])
 
     return {
         "node_id": node_info["node_id"],
         "name": node_info["name"],
         "type": node_info["type"],
         "description": node_info["description"],
+        "detailed_explanation": synthesis["detailed_explanation"],
+        "source_coverage": synthesis["source_coverage"],
+        "source_coverage_note": synthesis["source_coverage_note"],
+        "eli10_explanation": synthesis["eli10_explanation"],
         "incoming_relations": incoming_relations,
         "outgoing_relations": outgoing_relations,
         "text_chunks": text_chunks,
